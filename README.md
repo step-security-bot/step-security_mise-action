@@ -26,6 +26,7 @@ jobs:
           bootstrap_skip: "tools,task" # [default: ""] comma-separated parts to skip when bootstrapping
           bootstrap_args: "--yes" # [default: ""] additional arguments to `mise bootstrap`
           cache: true # [default: true] cache mise using GitHub's cache
+          cache_tasks: false # [default: false] also cache mise's task artifacts (experimental), saved in the post step
           cache_restore_retry_budget: 60s # [default: 0s] keep retrying a cache restore throttled with HTTP 429 for up to this long
           cache_save_retry_budget: 60s # [default: 0s] same, for cache saves
           cache_save_post: false # [default: false] save the cache in the post step, after later steps install more tools
@@ -62,6 +63,24 @@ key changes, so mise may lag the latest release. To always reinstall when a
 newer release is available, set `auto_update: true`. The updated binary is cached
 separately by version, so mise is downloaded once per release rather than on every
 run. Pinning `version` remains the way to upgrade deliberately.
+
+To keep following the cache but rule out releases you know are broken for your
+workflow, set `min_version`:
+
+```yaml
+- uses: step-security/mise-action@v5
+  with:
+    min_version: 2026.12.0
+```
+
+A cached mise older than `min_version` is replaced with the newest release that
+`minimum_release_age` allows, or with `min_version` itself when that release is
+older. A cached mise at or above `min_version` is kept as before. Setting
+`version` to a release older than `min_version` fails the step.
+
+This also lets one release through `minimum_release_age` early. If mise
+2026.12.0 shipped an hour ago, `min_version: 2026.12.0` installs it now, and
+releases after it still wait out the age as usual.
 
 ## Minimum Release Age
 
@@ -213,7 +232,7 @@ The built-in cache uses GitHub's cache. To store the cache elsewhere (for exampl
     cache: false
 ```
 
-The path to cache is mise's data directory, `~/.local/share/mise` by default (`%LOCALAPPDATA%\mise` on Windows). The action uses the first of these that is set: its `mise_dir` input, then `MISE_DATA_DIR`, then `$XDG_DATA_HOME/mise`, then the default above. When `mise_dir` is set, the action also exports it as `MISE_DATA_DIR` so mise installs tools into the cached directory; mise's state directory is unaffected (set `MISE_STATE_DIR` to move it). If several are set, `path` must be the directory that wins in that order. Build the key from your config files as above (list every config name your repo uses, including environment-specific `mise.<env>.toml` files, since the key must change whenever the tools do), and add anything else that should invalidate it (`install_args`, `MISE_ENV`, the runner image).
+The path to cache is mise's data directory, `~/.local/share/mise` by default (`%LOCALAPPDATA%\mise` on Windows; `D:\mise` on GitHub-hosted Windows runners whose workspace is on `D:`, where it is faster to write than `C:`; set `mise_dir: C:\Users\runneradmin\AppData\Local\mise` to keep the old location). The action uses the first of these that is set: its `mise_dir` input, then `MISE_DATA_DIR`, then `$XDG_DATA_HOME/mise`, then the default above. When `mise_dir` is set, the action also exports it as `MISE_DATA_DIR` so mise installs tools into the cached directory; mise's state directory is unaffected (set `MISE_STATE_DIR` to move it). If several are set, `path` must be the directory that wins in that order. Build the key from your config files as above (list every config name your repo uses, including environment-specific `mise.<env>.toml` files, since the key must change whenever the tools do), and add anything else that should invalidate it (`install_args`, `MISE_ENV`, the runner image).
 
 ### Cache Validated Downloads
 
@@ -319,7 +338,7 @@ Two ways to avoid the re-download:
      MISE_CARGO_HOME: /home/runner/.local/share/mise/cargo
    ```
 
-   These are the Linux paths (macOS runners use `/Users/runner/...`). On Windows the action caches `%LOCALAPPDATA%\mise` by default, so on GitHub-hosted Windows runners use `C:\Users\runneradmin\AppData\Local\mise\rustup` and `C:\Users\runneradmin\AppData\Local\mise\cargo` (on other runners, the same paths under that runner's `%LOCALAPPDATA%`). If you customize `mise_dir`, `MISE_DATA_DIR`, or `XDG_DATA_HOME`, keep these paths under the same directory.
+   These are the Linux paths (macOS runners use `/Users/runner/...`). On GitHub-hosted Windows runners whose workspace is on `D:`, the action caches `D:\mise` by default, so use `D:\mise\rustup` and `D:\mise\cargo`. On other Windows runners it caches `%LOCALAPPDATA%\mise`, so use the same paths under that runner's `%LOCALAPPDATA%`. If you customize `mise_dir`, `MISE_DATA_DIR`, or `XDG_DATA_HOME`, keep these paths under the same directory.
 
 2. Cache the Rust build outputs separately. A Rust cache such as [step-security/rust-cache](https://github.com/step-security/rust-cache) caches the cargo registry and `target/`, not the toolchain, so it works alongside mise managing Rust: mise reinstalls the toolchain on each run (see above) and the cache covers the expensive part. If you would rather not download the toolchain at all, install Rust with `rustup` (or a dedicated action) and remove `rust` from `mise.toml` / `.tool-versions` (or keep it only in a config the CI job doesn't use, for example behind `MISE_ENV`), because the action runs `mise install` by default and would otherwise install Rust through mise and cache its install record again.
 
