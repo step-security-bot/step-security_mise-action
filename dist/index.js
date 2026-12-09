@@ -5,7 +5,7 @@ import crypto__default from 'crypto';
 import * as fs from 'fs';
 import fs__default, { promises, existsSync, writeFileSync } from 'fs';
 import * as path$2 from 'path';
-import path__default, { resolve } from 'path';
+import path__default, { resolve, isAbsolute, relative } from 'path';
 import * as http from 'http';
 import http__default from 'http';
 import * as https from 'https';
@@ -96559,7 +96559,7 @@ const { getPrototypeOf } = Object;
 const { iterator, toStringTag } = Symbol;
 
 /* Creating a function that will check if an object has a property. */
-const hasOwnProperty = (
+const hasOwnProperty$1 = (
   ({ hasOwnProperty }) =>
   (obj, prop) =>
     hasOwnProperty.call(obj, prop)
@@ -96646,7 +96646,7 @@ const hasOwnInPrototypeChain = (thing, prop) => {
       return false;
     }
 
-    if (hasOwnProperty(obj, prop)) {
+    if (hasOwnProperty$1(obj, prop)) {
       return true;
     }
     obj = prototype;
@@ -96719,7 +96719,7 @@ const toSafeFlatObject = (thing) => {
         continue;
       }
 
-      if (!hasOwnProperty(merged, prop)) {
+      if (!hasOwnProperty$1(merged, prop)) {
         result[prop] = thing[prop];
         merged[prop] = true;
       }
@@ -96873,7 +96873,7 @@ const isPlainObject = (val) => {
     // Object.prototype. Checking that inline avoids allocating the walker's
     // `seen` list twice per call on the mergeConfig / merge hot path.
     (isPrototypeBoundary(val, prototype, true) ||
-      (!hasOwnProperty(val, toStringTag) && !hasOwnProperty(val, iterator)))
+      (!hasOwnProperty$1(val, toStringTag) && !hasOwnProperty$1(val, iterator)))
   );
 };
 
@@ -97155,7 +97155,7 @@ function merge(...objs) {
       const knownKey = lowerCaseKeys[lowerKey];
       // A key recorded but absent from `result` was skipped by skipUndefined;
       // the later spelling wins then, as it does for findKey.
-      if (knownKey !== undefined && hasOwnProperty(result, knownKey)) {
+      if (knownKey !== undefined && hasOwnProperty$1(result, knownKey)) {
         targetKey = knownKey;
       } else {
         lowerCaseKeys[lowerKey] = key;
@@ -97164,7 +97164,7 @@ function merge(...objs) {
     // Read via own-prop only — a bare `result[targetKey]` walks the prototype
     // chain, so a polluted Object.prototype value could surface here and get
     // copied into the merged result.
-    const existing = hasOwnProperty(result, targetKey) ? result[targetKey] : undefined;
+    const existing = hasOwnProperty$1(result, targetKey) ? result[targetKey] : undefined;
     if (isPlainObject(existing) && isPlainObject(val)) {
       result[targetKey] = merge(existing, val);
     } else if (isPlainObject(val)) {
@@ -97365,7 +97365,7 @@ const toArray = (thing) => {
         index >= 0 &&
         index < i &&
         String(index) === key &&
-        hasOwnProperty(source, key)
+        hasOwnProperty$1(source, key)
       ) {
         indexes.add(index);
       }
@@ -97726,8 +97726,8 @@ var utils$4 = {
   forEachEntry,
   matchAll,
   isHTMLForm,
-  hasOwnProperty,
-  hasOwnProp: hasOwnProperty, // an alias to avoid ESLint no-prototype-builtins detection
+  hasOwnProperty: hasOwnProperty$1,
+  hasOwnProp: hasOwnProperty$1, // an alias to avoid ESLint no-prototype-builtins detection
   hasOwnInPrototypeChain,
   getSafeProp,
   toSafeFlatObject,
@@ -98337,6 +98337,7 @@ let AxiosHeaders$1 = class AxiosHeaders {
 AxiosHeaders$1.accessor([
   'Content-Type',
   'Content-Length',
+  'Content-Encoding',
   'Accept',
   'Accept-Encoding',
   'User-Agent',
@@ -112431,8 +112432,13 @@ class InterceptorManager {
     const handler = {
       fulfilled,
       rejected,
-      synchronous: options ? options.synchronous : false,
-      runWhen: options ? options.runWhen : null,
+      // Options from a class or template object are read as usual; a value
+      // only inherited from Object.prototype is ignored.
+      synchronous:
+        options && utils$4.hasOwnInPrototypeChain(options, 'synchronous')
+          ? options.synchronous
+          : false,
+      runWhen: options && utils$4.hasOwnInPrototypeChain(options, 'runWhen') ? options.runWhen : null,
     };
     const internals = this[$internals];
 
@@ -113078,6 +113084,14 @@ function combineURLs(baseURL, relativeURL) {
     end--;
   }
 
+  if (end === 0) {
+    // A base made only of slashes points at the root of the current origin.
+    // Drop leading slashes, backslashes, tabs and newlines from the relative
+    // URL as well: URL parsers ignore tabs and newlines and treat '\\' as '/',
+    // so leaving them would turn the result into a protocol-relative URL.
+    return '/' + relativeURL.replace(/^[/\\\t\n\r]+/, '');
+  }
+
   return baseURL.slice(0, end) + '/' + relativeURL.replace(/^\/+/, '');
 }
 
@@ -113174,7 +113188,36 @@ function buildFullPath(baseURL, requestedURL, allowAbsoluteUrls, config) {
   return requestedURL;
 }
 
-var DEFAULT_PORTS$1 = {
+// Resolves the proxy for a URL from the standard proxy environment variables.
+// Adapted from proxy-from-env 2.1.0 (https://github.com/Rob--W/proxy-from-env).
+// A variable that is not set on process.env itself is ignored when
+// Object.prototype has a property of the same name. The port of a parsed URL
+// is also read as a decimal number.
+//
+// proxy-from-env is distributed under the MIT License:
+//
+// Copyright (C) 2016-2018 Rob Wu <rob@robwu.nl>
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of
+// this software and associated documentation files (the "Software"), to deal in
+// the Software without restriction, including without limitation the rights to
+// use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+// of the Software, and to permit persons to whom the Software is furnished to do
+// so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+// IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+// CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+const hasOwnProperty = Object.prototype.hasOwnProperty;
+
+const DEFAULT_PORTS$1 = {
   ftp: 21,
   gopher: 70,
   http: 80,
@@ -113186,94 +113229,120 @@ var DEFAULT_PORTS$1 = {
 function parseUrl(urlString) {
   try {
     return new URL(urlString);
-  } catch {
+  } catch (err) {
     return null;
   }
 }
 
 /**
- * @param {string|object|URL} url - The URL as a string or URL instance, or a
- *   compatible object (such as the result from legacy url.parse).
- * @return {string} The URL of the proxy that should handle the request to the
- *  given URL. If no proxy is set, this will be an empty string.
+ * Read one environment variable without trusting Object.prototype.
+ *
+ * A name that is not set on process.env itself is ignored when Object.prototype
+ * has a property of the same name. Any other name is read as usual, so an env
+ * object that a test runner replaces or wraps keeps working.
+ *
+ * @param {string} name The exact name of the environment variable.
+ * @returns {string|undefined} The value, or undefined when it must not be used.
  */
-function getProxyForUrl(url) {
-  var parsedUrl = (typeof url === 'string' ? parseUrl(url) : url) || {};
-  var proto = parsedUrl.protocol;
-  var hostname = parsedUrl.host;
-  var port = parsedUrl.port;
-  if (typeof hostname !== 'string' || !hostname || typeof proto !== 'string') {
-    return '';  // Don't proxy URLs without a valid scheme or host.
+function readEnv(name) {
+  const env = process.env;
+
+  if (name in Object.prototype && !hasOwnProperty.call(env, name)) {
+    return undefined;
   }
 
-  proto = proto.split(':', 1)[0];
-  // Stripping ports in this way instead of using parsedUrl.hostname to make
-  // sure that the brackets around IPv6 addresses are kept.
-  hostname = hostname.replace(/:\d*$/, '');
-  port = parseInt(port) || DEFAULT_PORTS$1[proto] || 0;
-  if (!shouldProxy(hostname, port)) {
-    return '';  // Don't proxy URLs that match NO_PROXY.
-  }
-
-  var proxy = getEnv(proto + '_proxy') || getEnv('all_proxy');
-  if (proxy && proxy.indexOf('://') === -1) {
-    // Missing scheme in proxy, default to the requested URL's scheme.
-    proxy = proto + '://' + proxy;
-  }
-  return proxy;
+  return env[name];
 }
 
 /**
- * Determines whether a given URL should be proxied.
+ * Get the value of an environment variable, preferring the lower-case name.
  *
- * @param {string} hostname - The host name of the URL.
- * @param {number} port - The effective port of the URL.
- * @returns {boolean} Whether the given URL should be proxied.
- * @private
+ * @param {string} key The name of the environment variable.
+ * @returns {string} The value, or an empty string when it is not set.
+ */
+function getEnv(key) {
+  return readEnv(key.toLowerCase()) || readEnv(key.toUpperCase()) || '';
+}
+
+/**
+ * Determine whether a request to the given host and port should be proxied,
+ * according to no_proxy.
+ *
+ * @param {string} hostname The host of the URL, with IPv6 brackets kept.
+ * @param {number} port The effective port of the URL.
+ * @returns {boolean} Whether the request should be proxied.
  */
 function shouldProxy(hostname, port) {
-  var NO_PROXY = getEnv('no_proxy').toLowerCase();
-  if (!NO_PROXY) {
-    return true;  // Always proxy if NO_PROXY is not set.
-  }
-  if (NO_PROXY === '*') {
-    return false;  // Never proxy if wildcard is set.
+  const noProxy = getEnv('no_proxy').toLowerCase();
+
+  if (!noProxy) {
+    return true;
   }
 
-  return NO_PROXY.split(/[,\s]/).every(function(proxy) {
-    if (!proxy) {
-      return true;  // Skip zero-length hosts.
-    }
-    var parsedProxy = proxy.match(/^(.+):(\d+)$/);
-    var parsedProxyHostname = parsedProxy ? parsedProxy[1] : proxy;
-    var parsedProxyPort = parsedProxy ? parseInt(parsedProxy[2]) : 0;
-    if (parsedProxyPort && parsedProxyPort !== port) {
-      return true;  // Skip if ports don't match.
+  if (noProxy === '*') {
+    return false;
+  }
+
+  return noProxy.split(/[,\s]/).every((entry) => {
+    if (!entry) {
+      return true;
     }
 
-    if (!/^[.*]/.test(parsedProxyHostname)) {
-      // No wildcards, so stop proxying if there is an exact match.
-      return hostname !== parsedProxyHostname;
+    const parsedEntry = entry.match(/^(.+):(\d+)$/);
+    let entryHostname = parsedEntry ? parsedEntry[1] : entry;
+    const entryPort = parsedEntry ? parseInt(parsedEntry[2], 10) : 0;
+
+    if (entryPort && entryPort !== port) {
+      return true;
     }
 
-    if (parsedProxyHostname.charAt(0) === '*') {
-      // Remove leading wildcard.
-      parsedProxyHostname = parsedProxyHostname.slice(1);
+    if (!/^[.*]/.test(entryHostname)) {
+      return hostname !== entryHostname;
     }
-    // Stop proxying if the hostname ends with the no_proxy host.
-    return !hostname.endsWith(parsedProxyHostname);
+
+    if (entryHostname.charAt(0) === '*') {
+      entryHostname = entryHostname.slice(1);
+    }
+
+    return !hostname.endsWith(entryHostname);
   });
 }
 
 /**
- * Get the value for an environment variable.
+ * Get the proxy URL that should handle a request to the given URL.
  *
- * @param {string} key - The name of the environment variable.
- * @return {string} The value of the environment variable.
- * @private
+ * @param {string|URL|Object} url The request URL, a URL instance, or a
+ *   compatible object such as the result of url.parse.
+ * @returns {string} The proxy URL, or an empty string when no proxy applies.
  */
-function getEnv(key) {
-  return process.env[key.toLowerCase()] || process.env[key.toUpperCase()] || '';
+function getProxyForUrl(url) {
+  const parsedUrl = (typeof url === 'string' ? parseUrl(url) : url) || {};
+  let proto = parsedUrl.protocol;
+  let hostname = parsedUrl.host;
+  let port = parsedUrl.port;
+
+  if (typeof hostname !== 'string' || !hostname || typeof proto !== 'string') {
+    return '';
+  }
+
+  proto = proto.split(':', 1)[0];
+  // Strip the port this way rather than using parsedUrl.hostname so the
+  // brackets around IPv6 addresses are kept.
+  hostname = hostname.replace(/:\d*$/, '');
+  port = parseInt(port, 10) || DEFAULT_PORTS$1[proto] || 0;
+
+  if (!shouldProxy(hostname, port)) {
+    return '';
+  }
+
+  let proxy = getEnv(proto + '_proxy') || getEnv('all_proxy');
+
+  if (proxy && proxy.indexOf('://') === -1) {
+    // No scheme in the proxy value: default to the request URL's scheme.
+    proxy = proto + '://' + proxy;
+  }
+
+  return proxy;
 }
 
 var agent = {};
@@ -114552,7 +114621,7 @@ function requireFollowRedirects () {
 var followRedirectsExports = requireFollowRedirects();
 var followRedirects = /*@__PURE__*/getDefaultExportFromCjs(followRedirectsExports);
 
-const VERSION$1 = "1.21.1";
+const VERSION$1 = "1.22.0";
 
 function parseProtocol(url) {
   const match = /^([-+\w]{1,25}):(?:\/\/)?/.exec(url);
@@ -115549,7 +115618,7 @@ function shouldBypassProxy(location) {
     return false;
   }
 
-  const noProxy = (process.env.no_proxy || process.env.NO_PROXY || '').toLowerCase();
+  const noProxy = getEnv('no_proxy').toLowerCase();
 
   if (!noProxy) {
     return false;
@@ -116127,6 +116196,46 @@ function getDirectAgent(configuredAgent, transport) {
   return direct;
 }
 
+// Windows named pipes and Linux abstract sockets (leading NUL byte) are not
+// filesystem paths, so they are compared and connected to as given.
+function isNonFileSocketPath(socketPath) {
+  return /^\\\\[.?]\\pipe\\/i.test(socketPath) || socketPath.charAt(0) === '\0';
+}
+
+function normalizeSocketPath(socketPath) {
+  return isNonFileSocketPath(socketPath) ? socketPath : resolve(socketPath);
+}
+
+// The longest socket path every supported platform accepts: sun_path is 104
+// bytes on macOS and the BSDs and 108 on Linux, including the trailing NUL.
+const MAX_SOCKET_PATH_BYTES = 103;
+
+// The path to connect to when an allowlist is in use. `..` is collapsed
+// lexically, as the allowlist check does, so the path that is connected is the
+// path that was checked.
+//
+// The absolute path is used whenever it fits, so the target does not depend on
+// the working directory when the connection opens (an Agent can open it later,
+// after a process.chdir()). Only when the absolute path is too long is the
+// shorter path relative to the working directory used. Either way the result
+// is never longer than the absolute path, because some Node versions silently
+// truncate a socket path that is too long and would connect to a prefix of it.
+function getConnectSocketPath(socketPath) {
+  if (isNonFileSocketPath(socketPath)) {
+    return socketPath;
+  }
+
+  const resolved = resolve(socketPath);
+
+  if (isAbsolute(socketPath) || Buffer.byteLength(resolved) <= MAX_SOCKET_PATH_BYTES) {
+    return resolved;
+  }
+
+  const relative$1 = relative(process.cwd(), resolved) || '.';
+
+  return Buffer.byteLength(relative$1) < Buffer.byteLength(resolved) ? relative$1 : resolved;
+}
+
 function setDirectAgent(options, configHttpAgent, configHttpsAgent) {
   const secure = isHttps.test(options.protocol);
   const agent = getDirectAgent(secure ? configHttpsAgent : configHttpAgent, secure ? https__default : http__default);
@@ -116202,6 +116311,53 @@ const flushOnFinish = (stream, [throttled, flush]) => {
 
 const http2Sessions = new Http2Sessions();
 
+// Options that follow-redirects reads but axios does not always set.
+// follow-redirects copies the request options into a plain object, so any of
+// these left unset would be read from Object.prototype. hostname and port are
+// only unset for socketPath requests, and sensitiveHeaders only with a custom
+// transport. Checked against follow-redirects 1.16.3; a later release that
+// reads more options needs them added here.
+const REDIRECT_OPTION_KEYS = [
+  'host',
+  'hostname',
+  'port',
+  'pathname',
+  'search',
+  'hash',
+  'query',
+  'slashes',
+  'followRedirects',
+  'trackRedirects',
+  'sensitiveHeaders',
+];
+
+// follow-redirects reads these when a response arrives rather than when the
+// request starts, so they are pinned even when nothing is inherited yet.
+const RESPONSE_OPTION_KEYS = new Set(['followRedirects', 'trackRedirects']);
+
+/**
+ * Give the options follow-redirects reads an own value whenever one would
+ * otherwise be inherited. dispatchBeforeRedirect also resets host, auth and
+ * query on each redirect hop. Other keys that are not inherited are left
+ * unset, so the options passed to the transport do not change otherwise.
+ *
+ * The check is against Object.prototype rather than `key in options`: the
+ * initial options object has a null prototype, and follow-redirects copies it
+ * into a plain object that inherits from Object.prototype.
+ *
+ * @param {Object<string, any>} options
+ */
+function setRedirectDefaults(options) {
+  REDIRECT_OPTION_KEYS.forEach((key) => {
+    if (utils$4.hasOwnProp(options, key)) {
+      return;
+    }
+    if (key in Object.prototype || RESPONSE_OPTION_KEYS.has(key)) {
+      options[key] = undefined;
+    }
+  });
+}
+
 /**
  * If the proxy, auth, sensitive header, or config beforeRedirects functions are defined,
  * call them with the options object.
@@ -116211,9 +116367,13 @@ const http2Sessions = new Http2Sessions();
  * @returns {Object<string, any>}
  */
 function dispatchBeforeRedirect(options, responseDetails, requestDetails) {
+  // follow-redirects copies auth and query from a WHATWG URL, which has
+  // neither, so both would otherwise be read from Object.prototype. Own Basic
+  // credentials are restored on same-origin hops by beforeRedirects.auth.
+  options.auth = undefined;
+  options.query = undefined;
   if (!isSameOriginRedirect(options, requestDetails)) {
     stripMatchingHeaders(options.headers, new Set(['authorization', 'cookie']));
-    delete options.auth;
   }
   if (options.beforeRedirects.proxy) {
     options.beforeRedirects.proxy(options);
@@ -116230,6 +116390,14 @@ function dispatchBeforeRedirect(options, responseDetails, requestDetails) {
   if (options.beforeRedirects.config) {
     options.beforeRedirects.config(options, responseDetails, requestDetails);
   }
+  // follow-redirects deletes a truthy host after this hook returns, which
+  // would let the next hop read host from Object.prototype. Fold it into
+  // hostname the same way follow-redirects does, but keep an own value.
+  if (options.host && !options.hostname) {
+    options.hostname = options.host;
+  }
+  options.host = undefined;
+  setRedirectDefaults(options);
 }
 
 function stripMatchingHeaders(headers, sensitiveSet) {
@@ -116584,7 +116752,7 @@ const http2Transport = {
 /*eslint consistent-return:0*/
 var httpAdapter = isHttpAdapterSupported &&
   function httpAdapter(config) {
-    return wrapAsync(async function dispatchHttpRequest(resolve$1, reject, onDone) {
+    return wrapAsync(async function dispatchHttpRequest(resolve, reject, onDone) {
       // Read config pollution-safely: own properties and members inherited from
       // a non-Object.prototype source (e.g. an Object.create(defaults) template)
       // are honored, but values injected onto a polluted Object.prototype are
@@ -116667,8 +116835,7 @@ var httpAdapter = isHttpAdapterSupported &&
         }
       }
 
-      function createTimeoutError() {
-        const configTimeout = own('timeout');
+      function createTimeoutError(configTimeout = own('timeout')) {
         let timeoutErrorMessage = configTimeout
           ? 'timeout of ' + configTimeout + 'ms exceeded'
           : 'timeout exceeded';
@@ -116764,7 +116931,7 @@ var httpAdapter = isHttpAdapterSupported &&
         let convertedData;
 
         if (method !== 'GET') {
-          return settle(resolve$1, reject, {
+          return settle(resolve, reject, {
             status: 405,
             statusText: 'method not allowed',
             headers: {},
@@ -116804,7 +116971,7 @@ var httpAdapter = isHttpAdapterSupported &&
           convertedData = stream__default.Readable.from(convertedData);
         }
 
-        return settle(resolve$1, reject, {
+        return settle(resolve, reject, {
           data: convertedData,
           status: 200,
           statusText: 'OK',
@@ -116905,34 +117072,6 @@ var httpAdapter = isHttpAdapterSupported &&
         maxUploadRate = maxDownloadRate = maxRate;
       }
 
-      if (data && (onUploadProgress || maxUploadRate)) {
-        if (!utils$4.isStream(data)) {
-          data = stream__default.Readable.from(data, { objectMode: false });
-        }
-
-        data = stream__default.pipeline(
-          [
-            data,
-            new AxiosTransformStream({
-              maxRate: utils$4.toFiniteNumber(maxUploadRate),
-            }),
-          ],
-          utils$4.noop
-        );
-
-        onUploadProgress &&
-          data.on(
-            'progress',
-            flushOnFinish(
-              data,
-              progressEventDecorator(
-                contentLength,
-                progressEventReducer(asyncDecorator(onUploadProgress, scheduleProgress), false, 3)
-              )
-            )
-          );
-      }
-
       // HTTP basic authentication
       let auth = undefined;
       const configAuth = own('auth');
@@ -117008,15 +117147,18 @@ var httpAdapter = isHttpAdapterSupported &&
           );
         }
 
+        let connectSocketPath = socketPath;
         const allowedSocketPaths = own('allowedSocketPaths');
         if (allowedSocketPaths != null) {
           const allowed = Array.isArray(allowedSocketPaths)
             ? allowedSocketPaths
             : [allowedSocketPaths];
 
-          const resolvedSocket = resolve(socketPath);
+          // Check the path that will be connected, so the two cannot disagree.
+          connectSocketPath = getConnectSocketPath(socketPath);
+          const normalizedSocket = normalizeSocketPath(connectSocketPath);
           const isAllowed = allowed.some(
-            (entry) => typeof entry === 'string' && resolve(entry) === resolvedSocket
+            (entry) => typeof entry === 'string' && normalizeSocketPath(entry) === normalizedSocket
           );
 
           if (!isAllowed) {
@@ -117030,8 +117172,15 @@ var httpAdapter = isHttpAdapterSupported &&
           }
         }
 
-        options.socketPath = socketPath;
+        options.socketPath = connectSocketPath;
       } else {
+        // Node 14 and older copy the request options into a plain object in
+        // Agent#addRequest and read socketPath from that copy, so an inherited
+        // value would turn this into a socket request. Only set when one is
+        // inherited, so the options passed on do not change otherwise.
+        if ('socketPath' in Object.prototype) {
+          options.socketPath = undefined;
+        }
         options.hostname = parsed.hostname.startsWith('[')
           ? parsed.hostname.slice(1, -1)
           : parsed.hostname;
@@ -117078,6 +117227,8 @@ var httpAdapter = isHttpAdapterSupported &&
       } else {
         const configTransport = own('transport');
         if (configTransport) {
+          // A custom transport may be follow-redirects itself.
+          setRedirectDefaults(options);
           transport = configTransport;
         } else if (maxRedirects === 0) {
           transport = isHttpsRequest ? https__default : http__default;
@@ -117147,6 +117298,7 @@ var httpAdapter = isHttpAdapterSupported &&
               };
             }
           }
+          setRedirectDefaults(options);
           transport = isHttpsRequest ? httpsFollow : httpFollow;
         }
       }
@@ -117164,6 +117316,57 @@ var httpAdapter = isHttpAdapterSupported &&
       // Object.prototype.insecureHTTPParser cannot enable the lenient parser
       // through Node's internal options copy
       options.insecureHTTPParser = Boolean(own('insecureHTTPParser'));
+
+      // Read and convert the timeout once, so the value checked here is the value applied and
+      // reported below, and fail a negative timeout (for example from a deadline that has
+      // already passed) as an elapsed timeout before connecting. Passed through, Node would
+      // throw a RangeError that follow-redirects raises outside this promise. It runs after the
+      // other config checks so their errors win, and data: URLs above never apply a timeout.
+      // parseFloat also treats fractions such as -0.5 as elapsed (parseInt yields -0, which
+      // disables the timeout on the native transport), and parseInt catches strings such as
+      // '-1e-324' that parseFloat reads as -0.
+      const rawTimeout = own('timeout');
+      let timeoutString;
+      let parsedTimeout;
+
+      if (rawTimeout) {
+        timeoutString = `${rawTimeout}`;
+        parsedTimeout = parseInt(timeoutString, 10);
+
+        if (parseFloat(timeoutString) < 0 || parsedTimeout < 0) {
+          return reject(createTimeoutError(timeoutString));
+        }
+      }
+
+      // Start the upload pipeline only once the request goes ahead, so a config rejected above
+      // never starts reading the body.
+      if (data && (onUploadProgress || maxUploadRate)) {
+        if (!utils$4.isStream(data)) {
+          data = stream__default.Readable.from(data, { objectMode: false });
+        }
+
+        data = stream__default.pipeline(
+          [
+            data,
+            new AxiosTransformStream({
+              maxRate: utils$4.toFiniteNumber(maxUploadRate),
+            }),
+          ],
+          utils$4.noop
+        );
+
+        onUploadProgress &&
+          data.on(
+            'progress',
+            flushOnFinish(
+              data,
+              progressEventDecorator(
+                contentLength,
+                progressEventReducer(asyncDecorator(onUploadProgress, scheduleProgress), false, 3)
+              )
+            )
+          );
+      }
 
       // Create the request
       req = transport.request(options, function handleResponse(res) {
@@ -117285,7 +117488,7 @@ var httpAdapter = isHttpAdapterSupported &&
             });
           }
           response.data = responseStream;
-          settle(resolve$1, reject, response);
+          settle(resolve, reject, response);
         } else {
           const responseBuffer = [];
           let totalResponseBytes = 0;
@@ -117345,7 +117548,7 @@ var httpAdapter = isHttpAdapterSupported &&
             } catch (err) {
               return reject(AxiosError$1.from(err, null, config, response.request, response));
             }
-            settle(resolve$1, reject, response);
+            settle(resolve, reject, response);
           });
         }
 
@@ -117412,11 +117615,13 @@ var httpAdapter = isHttpAdapterSupported &&
       });
 
       // Handle request timeout
-      if (own('timeout')) {
-        // This is forcing a int timeout to avoid problems if the `req` interface doesn't handle other types.
-        const timeout = parseInt(own('timeout'), 10);
+      if (rawTimeout) {
+        // An int timeout, converted once above, avoids problems if the `req` interface doesn't
+        // handle other types. Node also rejects non-finite values, such as the Infinity that
+        // parseInt returns for a very long digit string, so treat those as unparsable too.
+        const timeout = parsedTimeout;
 
-        if (Number.isNaN(timeout)) {
+        if (!Number.isFinite(timeout)) {
           abort(
             new AxiosError$1(
               'error trying to parse `config.timeout` to int',
@@ -117431,7 +117636,7 @@ var httpAdapter = isHttpAdapterSupported &&
 
         const handleTimeout = function handleTimeout() {
           if (isDone) return;
-          abort(createTimeoutError());
+          abort(createTimeoutError(timeoutString));
         };
 
         if (isNativeTransport && timeout > 0) {
@@ -118506,6 +118711,11 @@ const trackStream = (stream, chunkSize, onProgress, onFinish) => {
           }
           controller.enqueue(new Uint8Array(value));
         } catch (err) {
+          // A progress callback can fail while the source iterator is suspended at
+          // a yield. Close it without delaying or replacing the original error.
+          // This return() call has no cancellation reason, so the source's cancel()
+          // receives undefined, as it does from the cancel() hook below.
+          iterator.return().catch(() => {});
           _onFinish(err);
           throw err;
         }
@@ -118719,6 +118929,45 @@ const test = (fn, ...args) => {
   }
 };
 
+// Marks a probe body's cancellation result as handled. Reads `then` once and
+// does not go through the global Promise or `Promise.prototype.catch`, so a
+// rejected cancellation from a custom body cannot surface as an unhandled
+// rejection.
+const ignoreRejection = (result) => {
+  try {
+    if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+      const then = result.then;
+
+      if (isFunction(then)) {
+        then.call(result, undefined, utils$4.noop);
+      }
+    }
+  } catch (e) {
+    // Ignored: the cancellation has already been requested.
+  }
+};
+
+// On Node.js 22 and older, the body of the throwaway `new Response('')` used by
+// the response-stream probe leaves its stream's internal closed promise pending
+// until the stream is cancelled, which async-leak detectors report for every
+// realm that loads axios. This cleanup runs in `finally`, whether the check
+// returned or threw, and is best-effort so it never affects the probe result.
+const cancelProbeBody = (body) => {
+  if (body == null) {
+    return;
+  }
+
+  try {
+    const cancel = body.cancel;
+
+    if (isFunction(cancel)) {
+      ignoreRejection(cancel.call(body));
+    }
+  } catch (e) {
+    // Ignored: an uncancellable probe body is still a valid probe result.
+  }
+};
+
 const maybeWithAuthCredentials = (url) => {
   const protocolIndex = url.indexOf('://');
   let urlToCheck = url;
@@ -118784,7 +119033,7 @@ const factory = (env) => {
       const hasContentType = request.headers.has('Content-Type');
 
       if (request.body != null) {
-        request.body.cancel();
+        ignoreRejection(request.body.cancel());
       }
 
       return duplexAccessed && !hasContentType;
@@ -118793,7 +119042,15 @@ const factory = (env) => {
   const supportsResponseStream =
     isResponseSupported &&
     isReadableStreamSupported &&
-    test(() => utils$4.isReadableStream(new Response('').body));
+    test(() => {
+      const probeBody = new Response('').body;
+
+      try {
+        return utils$4.isReadableStream(probeBody);
+      } finally {
+        cancelProbeBody(probeBody);
+      }
+    });
 
   // Some runtimes reject every explicit cache mode. Use own defaults for both
   // probes so unrelated polluted options cannot affect cache-mode detection.
@@ -119365,6 +119622,28 @@ const factory = (env) => {
 
 const seedCache = new Map();
 
+// Every adapter the factory has created. The adapter is cached per
+// environment, so one created for another environment, such as by
+// `axios.getAdapter('fetch')` without a config, is still recognized.
+const createdAdapters = new WeakSet();
+
+const createAdapter = (env) => {
+  const adapter = factory(env);
+
+  adapter && createdAdapters.add(adapter);
+
+  return adapter;
+};
+
+/**
+ * Check whether a function was created by the fetch adapter factory.
+ *
+ * @param {*} adapter The value to check
+ *
+ * @returns {boolean} `true` for a built-in fetch adapter
+ */
+const isFetchAdapter = (adapter) => createdAdapters.has(adapter);
+
 const getFetch = (config) => {
   const env = Object.create(null);
   const configuredEnv = config && utils$4.hasOwnProp(config, 'env') && config.env;
@@ -119386,7 +119665,7 @@ const getFetch = (config) => {
     seed = seeds[i];
     target = map.get(seed);
 
-    target === undefined && map.set(seed, (target = i ? new Map() : factory(env)));
+    target === undefined && map.set(seed, (target = i ? new Map() : createAdapter(env)));
 
     map = target;
   }
@@ -119507,6 +119786,21 @@ function getAdapter$1(adapters, config) {
 }
 
 /**
+ * Check whether a resolved adapter function is one of the built-in adapters.
+ *
+ * @param {Function} adapter The adapter resolved by `getAdapter`
+ * @returns {boolean} `true` for the built-in `xhr`, `http` or `fetch` adapter
+ */
+function isBuiltinAdapter(adapter) {
+  return (
+    !!adapter &&
+    (adapter === knownAdapters.xhr ||
+      adapter === knownAdapters.http ||
+      isFetchAdapter(adapter))
+  );
+}
+
+/**
  * Exports Axios adapters and utility to resolve an adapter
  */
 var adapters = {
@@ -119517,11 +119811,74 @@ var adapters = {
   getAdapter: getAdapter$1,
 
   /**
+   * Check whether a resolved adapter is a built-in one.
+   * @type {Function}
+   */
+  isBuiltinAdapter,
+
+  /**
    * Exposes all known adapters
    * @type {Object<string, Function|Object>}
    */
   adapters: knownAdapters,
 };
+
+/**
+ * Reject a `null` or `undefined` url that a built-in adapter would send
+ * somewhere the caller did not choose.
+ *
+ * With params, the nullish url becomes a query-only url such as `?foo=bar`,
+ * which a browser resolves against the current page. Without params, XHR
+ * requests `./null` or `./undefined` and the Node adapter throws a native
+ * `TypeError`.
+ *
+ * The request still has a destination when `baseURL` is set, or when the Node
+ * HTTP adapter is given a `socketPath`. A caller-supplied adapter handles its
+ * own destination and is not checked.
+ *
+ * `dispatchRequest` and `Axios#getUri` both call this, so `getUri` rejects
+ * exactly the configs that a request would reject. Request interceptors are
+ * not run by `getUri`, so a url that an interceptor would supply is still
+ * missing there. Keep this out of `buildURL` and `buildFullPath`: they only
+ * format urls and have other callers.
+ *
+ * @param {Object} config The merged request config
+ * @param {Function} resolveAdapter Returns the adapter that handles the
+ * request. Called only for a nullish url without `baseURL`, so a usable url
+ * never depends on adapter resolution.
+ *
+ * @returns {void}
+ */
+function assertValidRequestUrl(config, resolveAdapter) {
+  const url = utils$4.getSafeProp(config, 'url');
+
+  if (url !== null && url !== undefined) {
+    return;
+  }
+
+  if (utils$4.getSafeProp(config, 'baseURL')) {
+    return;
+  }
+
+  const adapter = resolveAdapter();
+
+  // Only the Node HTTP adapter reads socketPath; XHR and fetch ignore it.
+  const httpAdapter = adapters.adapters.http;
+
+  if (httpAdapter && adapter === httpAdapter && utils$4.getSafeProp(config, 'socketPath')) {
+    return;
+  }
+
+  if (!adapters.isBuiltinAdapter(adapter)) {
+    return;
+  }
+
+  throw new AxiosError$1(
+    `Invalid URL: url cannot be ${url === null ? 'null' : 'undefined'} when baseURL is not set`,
+    AxiosError$1.ERR_INVALID_URL,
+    config
+  );
+}
 
 /**
  * Throws a `CanceledError` if cancellation has been requested.
@@ -119596,6 +119953,9 @@ function dispatchRequest(_config) {
   }
 
   const adapter = adapters.getAdapter(config.adapter || defaults.adapter, config);
+
+  // Runs after resolution so a custom adapter is recognized in any form.
+  assertValidRequestUrl(config, () => adapter);
 
   const now = resolveClock();
   const start = now();
@@ -120052,6 +120412,9 @@ let Axios$1 = class Axios {
 
   getUri(config) {
     config = mergeConfig$1(this.defaults, config);
+    assertValidRequestUrl(config, () =>
+      adapters.getAdapter(config.adapter || defaults.adapter, config)
+    );
     const fullPath = buildFullPath(config.baseURL, config.url, config.allowAbsoluteUrls, config);
     return buildURL(fullPath, config.params, config.paramsSerializer);
   }
@@ -168554,6 +168917,118 @@ function selectPathAdditions(managedPaths, derive) {
     return managedPaths ?? derive();
 }
 
+/**
+ * The directories to add to PATH, in the order to add them. Each addition is
+ * prepended, so the last one wins: the verified mise binary's directory goes
+ * last, so `mise` resolves to it rather than to a `mise` in the shims
+ * directory, which may be restored from the cache.
+ */
+function misePathDirs(binDir, shimsDir, addShims) {
+    return addShims ? [shimsDir, binDir] : [binDir];
+}
+
+/**
+ * The directory mise keeps task artifacts in: `MISE_TASK_CACHE_DIR` when set,
+ * else `task-artifacts` under mise's cache directory. mise stores its entries
+ * in a versioned subdirectory of it, so the whole directory is cached.
+ */
+function taskCacheDir(env, miseCacheDir, cwd) {
+    // mise resolves a relative value from its working directory, and the cache
+    // calls would resolve it from the workspace root.
+    if (env.MISE_TASK_CACHE_DIR)
+        return path$2.resolve(cwd, env.MISE_TASK_CACHE_DIR);
+    return path$2.join(miseCacheDir, 'task-artifacts');
+}
+/**
+ * Keys for the task artifact cache. Entries are immutable, so each run saves
+ * under a key of its own and later runs restore the newest one by prefix.
+ */
+function taskCacheKeys(prefix, runId, runAttempt, unique) {
+    // `unique` keeps matrix jobs, which share a run id and attempt, from
+    // reserving the same key so that only one of them could save.
+    return {
+        saveKey: `${prefix}-${runId}-${runAttempt}-${unique}`,
+        restoreKeys: [`${prefix}-`]
+    };
+}
+/**
+ * Whether this run may save the task cache. Task outputs can hold anything a
+ * task wrote, so a pull request does not write a cache later runs restore.
+ */
+function maySaveTaskCache(eventName, saveOnPullRequest) {
+    if (saveOnPullRequest)
+        return true;
+    return !(eventName ?? '').startsWith('pull_request');
+}
+
+/**
+ * The data directory to use on a GitHub-hosted Windows runner whose workspace
+ * is not on the system drive, or undefined to keep mise's default.
+ *
+ * Hosted Windows runners keep the workspace on D: and `%LOCALAPPDATA%` on C:.
+ * Restoring the mise cache onto D: is several times faster than onto C:.
+ */
+function workspaceDataDir(env, platform) {
+    if (platform !== 'win32')
+        return undefined;
+    if (env.RUNNER_ENVIRONMENT !== 'github-hosted')
+        return undefined;
+    if (env.MISE_DATA_DIR || env.XDG_DATA_HOME)
+        return undefined;
+    const workspace = env.GITHUB_WORKSPACE;
+    if (!workspace)
+        return undefined;
+    const root = path$2.win32.parse(workspace).root;
+    if (!root)
+        return undefined;
+    const systemDrive = env.SYSTEMDRIVE;
+    if (systemDrive && root.toUpperCase().startsWith(systemDrive.toUpperCase())) {
+        return undefined;
+    }
+    return path$2.win32.join(root, 'mise');
+}
+
+/**
+ * Parses a mise version such as `2026.12.0` or `v2026.12.0` into its numeric
+ * parts. Returns undefined for anything else, including prereleases.
+ */
+function parseMiseVersion(version) {
+    const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+    if (!match)
+        return undefined;
+    return match.slice(1).map(Number);
+}
+/**
+ * Validates the `min_version` input and returns it without a leading `v`, or
+ * an empty string when it is unset.
+ */
+function parseMinVersion(input) {
+    const trimmed = input.trim();
+    if (!trimmed)
+        return '';
+    if (!parseMiseVersion(trimmed)) {
+        throw new Error(`min_version must be a mise version such as 2026.12.0, got: ${input}`);
+    }
+    return trimmed.replace(/^v/, '');
+}
+/**
+ * Whether `version` is older than `minVersion`. A version that can't be parsed
+ * counts as older, so an unknown cached binary is replaced.
+ */
+function isOlderThan(version, minVersion) {
+    const min = parseMiseVersion(minVersion);
+    if (!min)
+        return false;
+    const actual = parseMiseVersion(version);
+    if (!actual)
+        return true;
+    for (let i = 0; i < min.length; i++) {
+        if (actual[i] !== min[i])
+            return actual[i] < min[i];
+    }
+    return false;
+}
+
 // Default cache key template
 const DEFAULT_CACHE_KEY_TEMPLATE = '{{cache_key_prefix}}-{{platform}}{{#if version}}-{{version}}{{/if}}{{#if mise_env}}-{{mise_env}}{{/if}}{{#if install_args_hash}}-{{install_args_hash}}{{/if}}{{#if bootstrap_hash}}-{{bootstrap_hash}}{{/if}}{{#if plugins_hash}}-{{plugins_hash}}{{/if}}{{#if cache_period}}-p{{cache_period}}{{/if}}-{{#if file_hash}}{{file_hash}}{{else}}no-config{{/if}}';
 const ROOT_MISE_LOCK_FILE_PATTERNS = [/^\.?mise(?:\.[^.]+)?\.lock$/];
@@ -168573,6 +169048,7 @@ async function run() {
         cacheRetryBudgetMs('restore');
         cacheRetryBudgetMs('save');
         setMiseEnv();
+        setWorkspaceDataDir();
         await setToolVersions();
         await setMiseToml();
         let cacheKey;
@@ -168603,14 +169079,20 @@ async function run() {
         const version = getInput('version');
         const minimumReleaseAge = getInput('minimum_release_age');
         const autoUpdate = getBooleanInput('auto_update');
+        const minVersion = parseMinVersion(getInput('min_version'));
         const fetchFromGitHub = getBooleanInput('fetch_from_github');
-        await setupMise(version, fetchFromGitHub, minimumReleaseAge, autoUpdate);
+        await setupMise(version, fetchFromGitHub, minimumReleaseAge, autoUpdate, minVersion);
         await setEnvVars();
+        addMiseToPath();
         if (getBooleanInput('reshim')) {
             await miseReshim();
         }
         await testMise();
         await miseInstallPlugins();
+        // Before install, since bootstrap can run tasks that read the cache.
+        if (getBooleanInput('cache') && getBooleanInput('cache_tasks')) {
+            await restoreTaskCache();
+        }
         if (getBooleanInput('install')) {
             if (getBooleanInput('bootstrap')) {
                 await miseBootstrap();
@@ -168688,7 +169170,7 @@ async function exportMiseEnv() {
     if (supportsRedacted) {
         try {
             // First, get the redacted values to identify what needs masking
-            const redactedOutput = await getExecOutput('mise', ['env', '--redacted', '--json'], { silent: true, cwd });
+            const redactedOutput = await getExecOutput(quotedMiseBin(), ['env', '--redacted', '--json'], { silent: true, cwd });
             const redactedVars = JSON.parse(redactedOutput.stdout);
             // Mask sensitive values in GitHub Actions
             for (const [key, actualValue] of Object.entries(redactedVars)) {
@@ -168696,9 +169178,7 @@ async function exportMiseEnv() {
                 info(`Masked sensitive value for: ${key}`);
             }
             // Then get the actual values
-            const actualOutput = await getExecOutput('mise', ['env', '--json'], {
-                cwd
-            });
+            const actualOutput = await getExecOutput(quotedMiseBin(), ['env', '--json'], { cwd });
             const actualVars = JSON.parse(actualOutput.stdout);
             const managedPaths = await getMiseManagedPaths(cwd);
             // Export environment variables and add only mise's PATH changes through
@@ -168718,18 +169198,14 @@ async function exportMiseEnv() {
         catch {
             // Fall back to dotenv format if the redacted command fails
             info('Falling back to dotenv format');
-            const output = await getExecOutput('mise', ['env', '--dotenv'], {
-                cwd
-            });
+            const output = await getExecOutput(quotedMiseBin(), ['env', '--dotenv'], { cwd });
             exportMiseDotenv(output.stdout);
             await exportMisePathFromJson(cwd);
         }
     }
     else {
         // Fall back to the old --dotenv format for older versions
-        const output = await getExecOutput('mise', ['env', '--dotenv'], {
-            cwd
-        });
+        const output = await getExecOutput(quotedMiseBin(), ['env', '--dotenv'], { cwd });
         exportMiseDotenv(output.stdout);
         await exportMisePathFromJson(cwd);
     }
@@ -168775,7 +169251,7 @@ function getMisePathAdditions(computedPath) {
 async function getMiseManagedPaths(cwd) {
     if (!getBooleanInput('export_path'))
         return undefined;
-    const output = await getExecOutput('mise', ['env', '--paths'], {
+    const output = await getExecOutput(quotedMiseBin(), ['env', '--paths'], {
         cwd,
         silent: true,
         ignoreReturnCode: true
@@ -168795,10 +169271,7 @@ async function exportMisePathFromJson(cwd) {
     if (!getBooleanInput('export_path'))
         return;
     try {
-        const output = await getExecOutput('mise', ['env', '--json'], {
-            cwd,
-            silent: true
-        });
+        const output = await getExecOutput(quotedMiseBin(), ['env', '--json'], { cwd, silent: true });
         const vars = JSON.parse(output.stdout);
         const pathEntry = Object.entries(vars).find(([key, value]) => key.toUpperCase() === 'PATH' && typeof value === 'string');
         if (pathEntry) {
@@ -168852,6 +169325,20 @@ function setMiseEnv() {
     info(`Setting MISE_ENV=${miseEnv}`);
     exportVariable('MISE_ENV', miseEnv);
 }
+/**
+ * Export MISE_DATA_DIR on the workspace drive of a hosted Windows runner (see
+ * workspaceDataDir). This runs before the cache restore and the mise install,
+ * so miseDir() and mise use the same directory.
+ */
+function setWorkspaceDataDir() {
+    if (getInput('mise_dir'))
+        return;
+    const dataDir = workspaceDataDir(process.env, process.platform);
+    if (!dataDir)
+        return;
+    info(`Setting MISE_DATA_DIR=${dataDir}`);
+    exportVariable('MISE_DATA_DIR', dataDir);
+}
 /** Set mise defaults, action authentication, and the optional shims path. */
 async function setEnvVars() {
     startGroup('Setting env vars');
@@ -168881,10 +169368,20 @@ async function setEnvVars() {
     setupGitHubToken();
     set('MISE_TRUSTED_CONFIG_PATHS', process.cwd());
     set('MISE_YES', '1');
-    if (getBooleanInput('add_shims_to_path')) {
-        const shimsDir = path$2.join(miseDir(), 'shims');
-        info(`Adding ${shimsDir} to PATH`);
-        addPath(shimsDir);
+}
+/**
+ * Add the shims directory (when enabled) and then the verified mise binary's
+ * directory to PATH. Each addition is prepended, so `mise` in later steps
+ * resolves to the verified binary rather than to anything in the shims
+ * directory, which may be restored from the cache.
+ */
+function addMiseToPath() {
+    const binDir = path$2.dirname(miseBin());
+    const shimsDir = path$2.join(miseDir(), 'shims');
+    const addShims = getBooleanInput('add_shims_to_path');
+    for (const dir of misePathDirs(binDir, shimsDir, addShims)) {
+        info(`Adding ${dir} to PATH`);
+        addPath(dir);
     }
 }
 /** Run a cache call, retrying while GitHub throttles it (see cache-retry.ts). */
@@ -168916,7 +169413,7 @@ async function restoreMiseCache() {
     }
     return cacheKeyToSave(primaryKey, cacheKey);
 }
-async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '', autoUpdate = false) {
+async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '', autoUpdate = false, minVersion = '') {
     const miseBinDir = path$2.join(miseDir(), 'bin');
     const miseBinPath = path$2.join(miseBinDir, process.platform === 'win32' ? 'mise.exe' : 'mise');
     const miseShimPath = path$2.join(miseBinDir, 'mise-shim.exe');
@@ -168928,6 +169425,20 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
         // Validate even when a cached binary means no release is resolved.
         minimumReleaseAgeCutoff(minimumReleaseAge);
     }
+    if (version && minVersion && isOlderThan(cleanVersion(version), minVersion)) {
+        throw new Error(`version ${version} is older than min_version ${minVersion}`);
+    }
+    // The newest release allowed by `minimum_release_age`, raised to
+    // `min_version` when that release is older. `min_version` wins over the age
+    // policy because it names a release the workflow knows it needs.
+    const resolveLatest = async () => {
+        const latest = cleanVersion(await latestMiseVersion(useMinimumReleaseAge ? minimumReleaseAge : undefined));
+        if (minVersion && isOlderThan(latest, minVersion)) {
+            info(`Using mise@${minVersion} because the selected mise@${latest} is older than min_version`);
+            return minVersion;
+        }
+        return latest;
+    };
     const versionFile = path$2.join(miseBinDir, 'mise-version');
     // Read before a binary-cache restore can overwrite the record.
     const originalRecordedVersion = readRecordedMiseVersion(versionFile);
@@ -168955,8 +169466,32 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
         await restoreMiseBinCache(binCacheKey, binCacheFiles);
     };
     if (!resolvedVersion && autoUpdate) {
-        resolvedVersion = cleanVersion(await latestMiseVersion(useMinimumReleaseAge ? minimumReleaseAge : undefined));
+        resolvedVersion = await resolveLatest();
         await useBinCache(resolvedVersion);
+    }
+    // A cached mise older than `min_version` is updated like `auto_update` does.
+    // Caches without a record are resolved below, which applies the minimum.
+    const recordedBeforeMin = readRecordedMiseVersion(versionFile);
+    if (!resolvedVersion &&
+        minVersion &&
+        fs.existsSync(miseBinPath) &&
+        recordedBeforeMin &&
+        isOlderThan(recordedBeforeMin, minVersion)) {
+        info(`Cached mise@${recordedBeforeMin} is older than min_version ${minVersion}; updating`);
+        resolvedVersion = await resolveLatest();
+        await useBinCache(resolvedVersion);
+        // Without a binary cache hit the old binary is still in place. Remove it
+        // so it is replaced rather than reported as failing verification. If
+        // Windows holds it open, the in-use handling below takes over.
+        if (readRecordedMiseVersion(versionFile) !== resolvedVersion) {
+            try {
+                await fs.promises.rm(miseBinPath, { force: true });
+            }
+            catch (err) {
+                if (!isFileInUseError(err))
+                    throw err;
+            }
+        }
     }
     let needsInstall = !fs.existsSync(miseBinPath);
     if (!needsInstall) {
@@ -168973,7 +169508,7 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
         // release exists.
         let existingVersion = resolvedVersion || readRecordedMiseVersion(versionFile);
         if (!existingVersion) {
-            existingVersion = resolvedVersion = cleanVersion(await latestMiseVersion(useMinimumReleaseAge ? minimumReleaseAge : undefined));
+            existingVersion = resolvedVersion = await resolveLatest();
             await useBinCache(existingVersion);
         }
         let existingInUse = false;
@@ -168996,7 +169531,11 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
                     if (!isFileInUseError(rmErr))
                         throw rmErr;
                     const recorded = version ? '' : originalRecordedVersion;
-                    if (recorded && recorded !== existingVersion) {
+                    // A binary below min_version is not an acceptable fallback; fail
+                    // with the in-use error below instead.
+                    if (recorded &&
+                        recorded !== existingVersion &&
+                        !(minVersion && isOlderThan(recorded, minVersion))) {
                         try {
                             await verifyExistingMiseAsset(miseBinPath, recorded, assetNameFor(recorded));
                             warning(`Could not update mise because ${miseBinPath} is in use (${errorMessage(rmErr)}); continuing with the verified existing mise@${recorded}`);
@@ -169011,7 +169550,11 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
                         }
                     }
                     if (!existingInUse) {
-                        throw new Error(`Could not replace ${miseBinPath} because it is in use (${errorMessage(rmErr)}). Stop the process using it and rerun, or set \`version\` to the installed mise version.`, { cause: rmErr });
+                        // Pinning the installed version only helps when it meets min_version.
+                        const pinAdvice = minVersion && (!recorded || isOlderThan(recorded, minVersion))
+                            ? ''
+                            : ', or set `version` to the installed mise version';
+                        throw new Error(`Could not replace ${miseBinPath} because it is in use (${errorMessage(rmErr)}). Stop the process using it and rerun${pinAdvice}.`, { cause: rmErr });
                     }
                 }
                 needsInstall = !existingInUse;
@@ -169019,7 +169562,7 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
         }
     }
     if (needsInstall && !resolvedVersion) {
-        resolvedVersion = cleanVersion(await latestMiseVersion(useMinimumReleaseAge ? minimumReleaseAge : undefined));
+        resolvedVersion = await resolveLatest();
     }
     const rawAssetName = assetNameFor(resolvedVersion);
     const installedVersion = resolvedVersion;
@@ -169125,7 +169668,25 @@ async function setupMise(version, fetchFromGitHub = false, minimumReleaseAge = '
     if (needsInstall && binCacheKey && getBooleanInput('cache_save')) {
         await saveMiseBinCache(binCacheKey, binCacheFiles);
     }
-    addPath(miseBinDir);
+    verifiedMiseBinPath = path$2.resolve(miseBinPath);
+}
+/**
+ * The mise binary `setupMise` installed or verified. Every call the action
+ * makes runs it by absolute path, never by a PATH lookup, so a `mise` found
+ * elsewhere on PATH (such as in the shims directory) never runs in its place.
+ */
+let verifiedMiseBinPath;
+function miseBin() {
+    if (!verifiedMiseBinPath)
+        throw new Error('mise has not been set up yet');
+    return verifiedMiseBinPath;
+}
+/**
+ * `miseBin()` quoted for `@actions/exec`, which splits its command line
+ * argument on whitespace even when the arguments are passed separately.
+ */
+function quotedMiseBin() {
+    return `"${miseBin()}"`;
 }
 function isFileInUseError(err) {
     // Only Windows refuses to delete a running executable; on Unix these codes
@@ -169679,7 +170240,7 @@ const miseInstall = async () => {
  * parse TOML (including its supported config locations and syntax) here.
  */
 async function hasMonorepoConfigRoots() {
-    const { stdout, exitCode } = await getExecOutput('mise', ['config', 'get', 'monorepo.config_roots'], {
+    const { stdout, exitCode } = await getExecOutput(quotedMiseBin(), ['config', 'get', 'monorepo.config_roots'], {
         cwd: getCwd(),
         env: { ...process.env, NO_COLOR: '1' },
         ignoreReturnCode: true,
@@ -169724,7 +170285,7 @@ async function miseInstallPlugins() {
  */
 async function setToolVersionOutputs() {
     try {
-        const { stdout } = await getExecOutput('mise', ['ls', '--json', '--current'], { cwd: getCwd(), silent: true });
+        const { stdout } = await getExecOutput(quotedMiseBin(), ['ls', '--json', '--current'], { cwd: getCwd(), silent: true });
         const { versions, outputs } = toolVersionOutputs(JSON.parse(stdout));
         setOutput('versions', JSON.stringify(versions));
         for (const [tool, version] of Object.entries(outputs)) {
@@ -169743,13 +170304,14 @@ const mise = async (args) => await group(`Running mise ${args.join(' ')}`, async
         ? { ...baseEnv, MISE_LOG_LEVEL: 'debug' }
         : baseEnv;
     if (args.length === 1) {
-        return exec(`mise ${args}`, [], {
+        // A single argument is a command line (e.g. install args) to split.
+        return exec(`${quotedMiseBin()} ${args}`, [], {
             cwd,
             env
         });
     }
     else {
-        return exec('mise', args, { cwd, env });
+        return exec(quotedMiseBin(), args, { cwd, env });
     }
 });
 const writeFile = async (p, body) => await group(`Writing ${p}`, async () => {
@@ -169759,15 +170321,89 @@ const writeFile = async (p, body) => await group(`Writing ${p}`, async () => {
 /** Post step: save the cache deferred by `cache_save_post`. */
 async function post() {
     const cacheKey = getState('SAVE_CACHE_KEY');
-    if (!cacheKey)
-        return;
+    if (cacheKey) {
+        try {
+            await saveCache(cacheKey);
+        }
+        catch (err) {
+            // The job's work is done; a failed cache save should not fail it.
+            warning(`Failed to save mise cache: ${errorMessage(err)}`);
+        }
+    }
     try {
-        await saveCache(cacheKey);
+        await saveTaskCache();
     }
     catch (err) {
-        // The job's work is done; a failed cache save should not fail it.
-        warning(`Failed to save mise cache: ${errorMessage(err)}`);
+        warning(`Failed to save mise task cache: ${errorMessage(err)}`);
     }
+}
+async function resolveTaskCacheDir() {
+    const cwd = getCwd();
+    // Config `[env]` can set MISE_TASK_CACHE_DIR or MISE_CACHE_DIR; later steps
+    // get those values, so use them here too.
+    const env = { ...process.env };
+    const loaded = await getExecOutput(quotedMiseBin(), ['env', '--json'], {
+        cwd,
+        silent: true,
+        ignoreReturnCode: true
+    });
+    if (loaded.exitCode === 0) {
+        try {
+            const vars = JSON.parse(loaded.stdout);
+            for (const key of ['MISE_TASK_CACHE_DIR', 'MISE_CACHE_DIR']) {
+                if (typeof vars[key] === 'string')
+                    env[key] = vars[key];
+            }
+        }
+        catch {
+            // Fall back to the process environment.
+        }
+    }
+    const output = await getExecOutput(quotedMiseBin(), ['cache', 'path'], {
+        cwd,
+        env: env,
+        silent: true
+    });
+    return taskCacheDir(env, output.stdout.trim(), cwd);
+}
+async function restoreTaskCache() {
+    await group('Restoring mise task cache', async () => {
+        const dir = await resolveTaskCacheDir();
+        // A fixed-length hash of the whole value (empty included), so one group's
+        // restore prefix can't match another's keys.
+        const group = crypto$1
+            .createHash('sha256')
+            .update(getInput('cache_tasks_key'))
+            .digest('hex')
+            .slice(0, 12);
+        const prefix = `${await processCacheKeyTemplate('{{cache_key_prefix}}-tasks-{{platform}}')}-g${group}`;
+        const { saveKey, restoreKeys } = taskCacheKeys(prefix, process.env.GITHUB_RUN_ID ?? '0', process.env.GITHUB_RUN_ATTEMPT ?? '1', crypto$1.randomBytes(4).toString('hex'));
+        saveState('TASK_CACHE_DIR', dir);
+        saveState('TASK_CACHE_KEY', saveKey);
+        const restored = await retryCache('restore', () => restoreCache([dir], saveKey, restoreKeys));
+        info(restored
+            ? `mise task cache restored from key: ${restored}`
+            : `mise task cache not found for ${restoreKeys[0]}`);
+    });
+}
+async function saveTaskCache() {
+    const dir = getState('TASK_CACHE_DIR');
+    const key = getState('TASK_CACHE_KEY');
+    if (!dir || !key || !getBooleanInput('cache_save'))
+        return;
+    if (!maySaveTaskCache(process.env.GITHUB_EVENT_NAME, getBooleanInput('cache_tasks_save_on_pull_request'))) {
+        info('Not saving the mise task cache on a pull request');
+        return;
+    }
+    if (!fs.existsSync(dir)) {
+        info(`No mise task cache to save at ${dir}`);
+        return;
+    }
+    await group('Saving mise task cache', async () => {
+        const id = await retryCache('save', () => saveCache$1([dir], key));
+        if (id !== -1)
+            info(`Task cache saved from ${dir} with key: ${key}`);
+    });
 }
 /**
  * End the process once `work` settles instead of waiting for the event loop to
@@ -169813,7 +170449,7 @@ async function shouldUseLockedInstall() {
 async function miseSupportsLockedInstall() {
     if (supportsLockedInstall !== undefined)
         return supportsLockedInstall;
-    const { stdout, stderr } = await getExecOutput('mise', ['install', '--help'], {
+    const { stdout, stderr } = await getExecOutput(quotedMiseBin(), ['install', '--help'], {
         cwd: getCwd(),
         env: { ...process.env, NO_COLOR: '1' },
         ignoreReturnCode: true,

@@ -36,6 +36,10 @@ import { selectMiseRelease } from './release-index.js'
 import { toolVersionOutputs } from './tool-versions.js'
 import { buildInstallCommand } from './install-args.js'
 import { parseManagedPaths, selectPathAdditions } from './managed-paths.js'
+import { misePathDirs } from './mise-path.js'
+import { maySaveTaskCache, taskCacheDir, taskCacheKeys } from './task-cache.js'
+import { workspaceDataDir } from './data-dir.js'
+import { isOlderThan, parseMinVersion } from './min-version.js'
 
 // Default cache key template
 const DEFAULT_CACHE_KEY_TEMPLATE =
@@ -61,6 +65,7 @@ async function run(): Promise<void> {
     cacheRetryBudgetMs('restore')
     cacheRetryBudgetMs('save')
     setMiseEnv()
+    setWorkspaceDataDir()
     await setToolVersions()
     await setMiseToml()
 
@@ -93,14 +98,26 @@ async function run(): Promise<void> {
     const version = core.getInput('version')
     const minimumReleaseAge = core.getInput('minimum_release_age')
     const autoUpdate = core.getBooleanInput('auto_update')
+    const minVersion = parseMinVersion(core.getInput('min_version'))
     const fetchFromGitHub = core.getBooleanInput('fetch_from_github')
-    await setupMise(version, fetchFromGitHub, minimumReleaseAge, autoUpdate)
+    await setupMise(
+      version,
+      fetchFromGitHub,
+      minimumReleaseAge,
+      autoUpdate,
+      minVersion
+    )
     await setEnvVars()
+    addMiseToPath()
     if (core.getBooleanInput('reshim')) {
       await miseReshim()
     }
     await testMise()
     await miseInstallPlugins()
+    // Before install, since bootstrap can run tasks that read the cache.
+    if (core.getBooleanInput('cache') && core.getBooleanInput('cache_tasks')) {
+      await restoreTaskCache()
+    }
     if (core.getBooleanInput('install')) {
       if (core.getBooleanInput('bootstrap')) {
         await miseBootstrap()
@@ -184,7 +201,7 @@ async function exportMiseEnv(): Promise<void> {
     try {
       // First, get the redacted values to identify what needs masking
       const redactedOutput = await exec.getExecOutput(
-        'mise',
+        quotedMiseBin(),
         ['env', '--redacted', '--json'],
         { silent: true, cwd }
       )
@@ -197,9 +214,11 @@ async function exportMiseEnv(): Promise<void> {
       }
 
       // Then get the actual values
-      const actualOutput = await exec.getExecOutput('mise', ['env', '--json'], {
-        cwd
-      })
+      const actualOutput = await exec.getExecOutput(
+        quotedMiseBin(),
+        ['env', '--json'],
+        { cwd }
+      )
       const actualVars = JSON.parse(actualOutput.stdout)
       const managedPaths = await getMiseManagedPaths(cwd)
 
@@ -218,17 +237,21 @@ async function exportMiseEnv(): Promise<void> {
     } catch {
       // Fall back to dotenv format if the redacted command fails
       core.info('Falling back to dotenv format')
-      const output = await exec.getExecOutput('mise', ['env', '--dotenv'], {
-        cwd
-      })
+      const output = await exec.getExecOutput(
+        quotedMiseBin(),
+        ['env', '--dotenv'],
+        { cwd }
+      )
       exportMiseDotenv(output.stdout)
       await exportMisePathFromJson(cwd)
     }
   } else {
     // Fall back to the old --dotenv format for older versions
-    const output = await exec.getExecOutput('mise', ['env', '--dotenv'], {
-      cwd
-    })
+    const output = await exec.getExecOutput(
+      quotedMiseBin(),
+      ['env', '--dotenv'],
+      { cwd }
+    )
     exportMiseDotenv(output.stdout)
     await exportMisePathFromJson(cwd)
   }
@@ -288,7 +311,7 @@ function getMisePathAdditions(computedPath: string): string[] {
 async function getMiseManagedPaths(cwd: string): Promise<string[] | undefined> {
   if (!core.getBooleanInput('export_path')) return undefined
 
-  const output = await exec.getExecOutput('mise', ['env', '--paths'], {
+  const output = await exec.getExecOutput(quotedMiseBin(), ['env', '--paths'], {
     cwd,
     silent: true,
     ignoreReturnCode: true
@@ -312,10 +335,11 @@ async function exportMisePathFromJson(cwd: string): Promise<void> {
   if (!core.getBooleanInput('export_path')) return
 
   try {
-    const output = await exec.getExecOutput('mise', ['env', '--json'], {
-      cwd,
-      silent: true
-    })
+    const output = await exec.getExecOutput(
+      quotedMiseBin(),
+      ['env', '--json'],
+      { cwd, silent: true }
+    )
     const vars = JSON.parse(output.stdout)
     const pathEntry = Object.entries(vars).find(
       ([key, value]) =>
@@ -377,6 +401,19 @@ function setMiseEnv(): void {
   core.exportVariable('MISE_ENV', miseEnv)
 }
 
+/**
+ * Export MISE_DATA_DIR on the workspace drive of a hosted Windows runner (see
+ * workspaceDataDir). This runs before the cache restore and the mise install,
+ * so miseDir() and mise use the same directory.
+ */
+function setWorkspaceDataDir(): void {
+  if (core.getInput('mise_dir')) return
+  const dataDir = workspaceDataDir(process.env, process.platform)
+  if (!dataDir) return
+  core.info(`Setting MISE_DATA_DIR=${dataDir}`)
+  core.exportVariable('MISE_DATA_DIR', dataDir)
+}
+
 /** Set mise defaults, action authentication, and the optional shims path. */
 async function setEnvVars(): Promise<void> {
   core.startGroup('Setting env vars')
@@ -411,11 +448,21 @@ async function setEnvVars(): Promise<void> {
 
   set('MISE_TRUSTED_CONFIG_PATHS', process.cwd())
   set('MISE_YES', '1')
+}
 
-  if (core.getBooleanInput('add_shims_to_path')) {
-    const shimsDir = path.join(miseDir(), 'shims')
-    core.info(`Adding ${shimsDir} to PATH`)
-    core.addPath(shimsDir)
+/**
+ * Add the shims directory (when enabled) and then the verified mise binary's
+ * directory to PATH. Each addition is prepended, so `mise` in later steps
+ * resolves to the verified binary rather than to anything in the shims
+ * directory, which may be restored from the cache.
+ */
+function addMiseToPath(): void {
+  const binDir = path.dirname(miseBin())
+  const shimsDir = path.join(miseDir(), 'shims')
+  const addShims = core.getBooleanInput('add_shims_to_path')
+  for (const dir of misePathDirs(binDir, shimsDir, addShims)) {
+    core.info(`Adding ${dir} to PATH`)
+    core.addPath(dir)
   }
 }
 
@@ -468,7 +515,8 @@ async function setupMise(
   version: string,
   fetchFromGitHub = false,
   minimumReleaseAge = '',
-  autoUpdate = false
+  autoUpdate = false,
+  minVersion = ''
 ): Promise<void> {
   const miseBinDir = path.join(miseDir(), 'bin')
   const miseBinPath = path.join(
@@ -485,6 +533,28 @@ async function setupMise(
   if (useMinimumReleaseAge) {
     // Validate even when a cached binary means no release is resolved.
     minimumReleaseAgeCutoff(minimumReleaseAge)
+  }
+  if (version && minVersion && isOlderThan(cleanVersion(version), minVersion)) {
+    throw new Error(
+      `version ${version} is older than min_version ${minVersion}`
+    )
+  }
+  // The newest release allowed by `minimum_release_age`, raised to
+  // `min_version` when that release is older. `min_version` wins over the age
+  // policy because it names a release the workflow knows it needs.
+  const resolveLatest = async (): Promise<string> => {
+    const latest = cleanVersion(
+      await latestMiseVersion(
+        useMinimumReleaseAge ? minimumReleaseAge : undefined
+      )
+    )
+    if (minVersion && isOlderThan(latest, minVersion)) {
+      core.info(
+        `Using mise@${minVersion} because the selected mise@${latest} is older than min_version`
+      )
+      return minVersion
+    }
+    return latest
   }
   const versionFile = path.join(miseBinDir, 'mise-version')
   // Read before a binary-cache restore can overwrite the record.
@@ -513,12 +583,34 @@ async function setupMise(
     await restoreMiseBinCache(binCacheKey, binCacheFiles)
   }
   if (!resolvedVersion && autoUpdate) {
-    resolvedVersion = cleanVersion(
-      await latestMiseVersion(
-        useMinimumReleaseAge ? minimumReleaseAge : undefined
-      )
-    )
+    resolvedVersion = await resolveLatest()
     await useBinCache(resolvedVersion)
+  }
+  // A cached mise older than `min_version` is updated like `auto_update` does.
+  // Caches without a record are resolved below, which applies the minimum.
+  const recordedBeforeMin = readRecordedMiseVersion(versionFile)
+  if (
+    !resolvedVersion &&
+    minVersion &&
+    fs.existsSync(miseBinPath) &&
+    recordedBeforeMin &&
+    isOlderThan(recordedBeforeMin, minVersion)
+  ) {
+    core.info(
+      `Cached mise@${recordedBeforeMin} is older than min_version ${minVersion}; updating`
+    )
+    resolvedVersion = await resolveLatest()
+    await useBinCache(resolvedVersion)
+    // Without a binary cache hit the old binary is still in place. Remove it
+    // so it is replaced rather than reported as failing verification. If
+    // Windows holds it open, the in-use handling below takes over.
+    if (readRecordedMiseVersion(versionFile) !== resolvedVersion) {
+      try {
+        await fs.promises.rm(miseBinPath, { force: true })
+      } catch (err) {
+        if (!isFileInUseError(err)) throw err
+      }
+    }
   }
   let needsInstall = !fs.existsSync(miseBinPath)
   if (!needsInstall) {
@@ -536,11 +628,7 @@ async function setupMise(
     let existingVersion =
       resolvedVersion || readRecordedMiseVersion(versionFile)
     if (!existingVersion) {
-      existingVersion = resolvedVersion = cleanVersion(
-        await latestMiseVersion(
-          useMinimumReleaseAge ? minimumReleaseAge : undefined
-        )
-      )
+      existingVersion = resolvedVersion = await resolveLatest()
       await useBinCache(existingVersion)
     }
     let existingInUse = false
@@ -565,7 +653,13 @@ async function setupMise(
           // long-running process still uses the action-managed mise.
           if (!isFileInUseError(rmErr)) throw rmErr
           const recorded = version ? '' : originalRecordedVersion
-          if (recorded && recorded !== existingVersion) {
+          // A binary below min_version is not an acceptable fallback; fail
+          // with the in-use error below instead.
+          if (
+            recorded &&
+            recorded !== existingVersion &&
+            !(minVersion && isOlderThan(recorded, minVersion))
+          ) {
             try {
               await verifyExistingMiseAsset(
                 miseBinPath,
@@ -585,8 +679,13 @@ async function setupMise(
             }
           }
           if (!existingInUse) {
+            // Pinning the installed version only helps when it meets min_version.
+            const pinAdvice =
+              minVersion && (!recorded || isOlderThan(recorded, minVersion))
+                ? ''
+                : ', or set `version` to the installed mise version'
             throw new Error(
-              `Could not replace ${miseBinPath} because it is in use (${errorMessage(rmErr)}). Stop the process using it and rerun, or set \`version\` to the installed mise version.`,
+              `Could not replace ${miseBinPath} because it is in use (${errorMessage(rmErr)}). Stop the process using it and rerun${pinAdvice}.`,
               { cause: rmErr }
             )
           }
@@ -596,11 +695,7 @@ async function setupMise(
     }
   }
   if (needsInstall && !resolvedVersion) {
-    resolvedVersion = cleanVersion(
-      await latestMiseVersion(
-        useMinimumReleaseAge ? minimumReleaseAge : undefined
-      )
-    )
+    resolvedVersion = await resolveLatest()
   }
   const rawAssetName = assetNameFor(resolvedVersion)
   const installedVersion = resolvedVersion
@@ -751,7 +846,26 @@ async function setupMise(
     await saveMiseBinCache(binCacheKey, binCacheFiles)
   }
 
-  core.addPath(miseBinDir)
+  verifiedMiseBinPath = path.resolve(miseBinPath)
+}
+
+/**
+ * The mise binary `setupMise` installed or verified. Every call the action
+ * makes runs it by absolute path, never by a PATH lookup, so a `mise` found
+ * elsewhere on PATH (such as in the shims directory) never runs in its place.
+ */
+let verifiedMiseBinPath: string | undefined
+function miseBin(): string {
+  if (!verifiedMiseBinPath) throw new Error('mise has not been set up yet')
+  return verifiedMiseBinPath
+}
+
+/**
+ * `miseBin()` quoted for `@actions/exec`, which splits its command line
+ * argument on whitespace even when the arguments are passed separately.
+ */
+function quotedMiseBin(): string {
+  return `"${miseBin()}"`
 }
 
 function isFileInUseError(err: unknown): boolean {
@@ -1466,7 +1580,7 @@ const miseInstall = async (): Promise<number> => {
  */
 async function hasMonorepoConfigRoots(): Promise<boolean> {
   const { stdout, exitCode } = await exec.getExecOutput(
-    'mise',
+    quotedMiseBin(),
     ['config', 'get', 'monorepo.config_roots'],
     {
       cwd: getCwd(),
@@ -1523,7 +1637,7 @@ async function miseInstallPlugins(): Promise<void> {
 async function setToolVersionOutputs(): Promise<void> {
   try {
     const { stdout } = await exec.getExecOutput(
-      'mise',
+      quotedMiseBin(),
       ['ls', '--json', '--current'],
       { cwd: getCwd(), silent: true }
     )
@@ -1550,12 +1664,13 @@ const mise = async (args: string[]): Promise<number> =>
       : baseEnv
 
     if (args.length === 1) {
-      return exec.exec(`mise ${args}`, [], {
+      // A single argument is a command line (e.g. install args) to split.
+      return exec.exec(`${quotedMiseBin()} ${args}`, [], {
         cwd,
         env
       })
     } else {
-      return exec.exec('mise', args, { cwd, env })
+      return exec.exec(quotedMiseBin(), args, { cwd, env })
     }
   })
 
@@ -1568,13 +1683,102 @@ const writeFile = async (p: fs.PathLike, body: string): Promise<void> =>
 /** Post step: save the cache deferred by `cache_save_post`. */
 async function post(): Promise<void> {
   const cacheKey = core.getState('SAVE_CACHE_KEY')
-  if (!cacheKey) return
-  try {
-    await saveCache(cacheKey)
-  } catch (err) {
-    // The job's work is done; a failed cache save should not fail it.
-    core.warning(`Failed to save mise cache: ${errorMessage(err)}`)
+  if (cacheKey) {
+    try {
+      await saveCache(cacheKey)
+    } catch (err) {
+      // The job's work is done; a failed cache save should not fail it.
+      core.warning(`Failed to save mise cache: ${errorMessage(err)}`)
+    }
   }
+  try {
+    await saveTaskCache()
+  } catch (err) {
+    core.warning(`Failed to save mise task cache: ${errorMessage(err)}`)
+  }
+}
+
+async function resolveTaskCacheDir(): Promise<string> {
+  const cwd = getCwd()
+  // Config `[env]` can set MISE_TASK_CACHE_DIR or MISE_CACHE_DIR; later steps
+  // get those values, so use them here too.
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  const loaded = await exec.getExecOutput(quotedMiseBin(), ['env', '--json'], {
+    cwd,
+    silent: true,
+    ignoreReturnCode: true
+  })
+  if (loaded.exitCode === 0) {
+    try {
+      const vars = JSON.parse(loaded.stdout) as Record<string, unknown>
+      for (const key of ['MISE_TASK_CACHE_DIR', 'MISE_CACHE_DIR']) {
+        if (typeof vars[key] === 'string') env[key] = vars[key]
+      }
+    } catch {
+      // Fall back to the process environment.
+    }
+  }
+  const output = await exec.getExecOutput(quotedMiseBin(), ['cache', 'path'], {
+    cwd,
+    env: env as Record<string, string>,
+    silent: true
+  })
+  return taskCacheDir(env, output.stdout.trim(), cwd)
+}
+
+async function restoreTaskCache(): Promise<void> {
+  await core.group('Restoring mise task cache', async () => {
+    const dir = await resolveTaskCacheDir()
+    // A fixed-length hash of the whole value (empty included), so one group's
+    // restore prefix can't match another's keys.
+    const group = crypto
+      .createHash('sha256')
+      .update(core.getInput('cache_tasks_key'))
+      .digest('hex')
+      .slice(0, 12)
+    const prefix = `${await processCacheKeyTemplate(
+      '{{cache_key_prefix}}-tasks-{{platform}}'
+    )}-g${group}`
+    const { saveKey, restoreKeys } = taskCacheKeys(
+      prefix,
+      process.env.GITHUB_RUN_ID ?? '0',
+      process.env.GITHUB_RUN_ATTEMPT ?? '1',
+      crypto.randomBytes(4).toString('hex')
+    )
+    core.saveState('TASK_CACHE_DIR', dir)
+    core.saveState('TASK_CACHE_KEY', saveKey)
+    const restored = await retryCache('restore', () =>
+      cache.restoreCache([dir], saveKey, restoreKeys)
+    )
+    core.info(
+      restored
+        ? `mise task cache restored from key: ${restored}`
+        : `mise task cache not found for ${restoreKeys[0]}`
+    )
+  })
+}
+
+async function saveTaskCache(): Promise<void> {
+  const dir = core.getState('TASK_CACHE_DIR')
+  const key = core.getState('TASK_CACHE_KEY')
+  if (!dir || !key || !core.getBooleanInput('cache_save')) return
+  if (
+    !maySaveTaskCache(
+      process.env.GITHUB_EVENT_NAME,
+      core.getBooleanInput('cache_tasks_save_on_pull_request')
+    )
+  ) {
+    core.info('Not saving the mise task cache on a pull request')
+    return
+  }
+  if (!fs.existsSync(dir)) {
+    core.info(`No mise task cache to save at ${dir}`)
+    return
+  }
+  await core.group('Saving mise task cache', async () => {
+    const id = await retryCache('save', () => cache.saveCache([dir], key))
+    if (id !== -1) core.info(`Task cache saved from ${dir} with key: ${key}`)
+  })
 }
 
 /**
@@ -1625,7 +1829,7 @@ async function miseSupportsLockedInstall(): Promise<boolean> {
   if (supportsLockedInstall !== undefined) return supportsLockedInstall
 
   const { stdout, stderr } = await exec.getExecOutput(
-    'mise',
+    quotedMiseBin(),
     ['install', '--help'],
     {
       cwd: getCwd(),
