@@ -8,11 +8,4 @@ node = '24'
 git-cliff = 'latest'
 gh = 'latest'
 communique = { version = 'latest', minimum_release_age = '0s' }
-<<<<<<< 02005cd6b736f376099eac9a5b580bc26c0c9936
-=======
-# hk.pkl loads its schema from the hk binary (hk:/Config.pkl); the tools float and are resolved by mise.lock.
-hk = { version = 'latest', minimum_release_age = '0s' }
-pkl = 'latest'
-jactionlint = 'latest'
->>>>>>> 98f17d564c36ef14313344306b98f0d1d420009a
 oxfmt = 'latest'
